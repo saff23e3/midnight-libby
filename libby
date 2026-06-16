@@ -1,0 +1,487 @@
+--[[==========================================================================
+    MidnightLib  -  v1.0
+    ---------------------------------------------------------------------------
+    A small Roblox UI library extracted and generalised from the original
+    "Midnight Racing Hub v6.7" script. The toggle / slider / button styles
+    are taken from the Driving Empire (DE) page, which the user picked as
+    the canonical look for every page.
+
+    Usage:
+        local Lib = loadstring(game:HttpGet("URL_TO/MidnightLib.lua"))()
+        local Win = Lib:CreateWindow("MIDNIGHT RACING HUB")
+        local DE  = Win:CreateTab("Driving Empire", "DE")
+        DE:AddToggle("Autofarm V2", false, function(state) ... end)
+        DE:AddSlider("Autofarm speed", 1, 100, 10, function(v) ... end)
+        DE:AddButton("Teleport: Garage",            function() ... end)
+        DE:AddLabel("Tip: enable bypass first.")
+        DE:AddSection("Anti-cheat")
+============================================================================]]
+
+local MidnightLib = {}
+MidnightLib.__index = MidnightLib
+
+------------------------------------------------------------------------------
+-- internal helpers
+------------------------------------------------------------------------------
+local TweenService = game:GetService("TweenService")
+local UserInput    = game:GetService("UserInputService")
+local CoreGui      = game:GetService("CoreGui")
+
+-- math.clamp polyfill (Roblox has it natively; this is for stand-alone test)
+if not math.clamp then
+    math.clamp = function(v, lo, hi) return math.min(math.max(v, lo), hi) end
+end
+
+local function rnd(len)
+    local t = {}
+    for i = 1, (len or 16) do t[i] = string.char(math.random(65,90)) end
+    return table.concat(t)
+end
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k,v in pairs(props or {}) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function corner(parent, r)
+    return new("UICorner",{CornerRadius = UDim.new(0, r or 4)}, parent)
+end
+
+-- safe gui parenting
+local function safeParent(gui)
+    local ok = pcall(function()
+        if syn and syn.protect_gui then
+            syn.protect_gui(gui); gui.Parent = CoreGui
+        elseif (get_hidden_gui or gethui) then
+            gui.Parent = (get_hidden_gui or gethui)()
+        else
+            gui.Parent = CoreGui
+        end
+    end)
+    if not ok then gui.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui") end
+end
+
+------------------------------------------------------------------------------
+-- THEME  (taken straight from the DE page in the original v6.7 script)
+------------------------------------------------------------------------------
+local THEME = {
+    Background     = Color3.fromRGB( 45, 45, 45),  -- main window / page bg
+    Panel          = Color3.fromRGB( 33, 33, 33),  -- scrolling-frame bg
+    Row            = Color3.fromRGB( 67, 67, 67),  -- toggle / slider row bg
+    Track          = Color3.fromRGB( 44, 44, 44),  -- toggle track / slider track
+    Knob           = Color3.fromRGB(255,255,255),  -- slider knob, text
+    ToggleOff      = Color3.fromRGB(255,  0,  0),  -- red    (= original)
+    ToggleOn       = Color3.fromRGB( 80,255, 80),  -- green  (active)
+    Accent         = Color3.fromRGB(185, 11,  5),  -- midnight-red accent
+    Sidebar        = Color3.fromRGB( 33, 33, 33),
+    SidebarButton  = Color3.fromRGB( 81, 81, 81),
+    Text           = Color3.fromRGB(255,255,255),
+    SubText        = Color3.fromRGB(221,221,221),
+    Font           = Enum.Font.GothamBlack,
+    FontRow        = Enum.Font.SourceSansSemibold,
+}
+MidnightLib.Theme = THEME
+
+------------------------------------------------------------------------------
+-- WINDOW
+------------------------------------------------------------------------------
+function MidnightLib:CreateWindow(title)
+    local self = setmetatable({}, MidnightLib)
+    self._tabs   = {}
+    self._pages  = {}
+    self.title   = title or "MidnightLib"
+
+    -- root
+    local gui = new("ScreenGui",{
+        Name              = rnd(),
+        ZIndexBehavior    = Enum.ZIndexBehavior.Sibling,
+        ResetOnSpawn      = false,
+    })
+    safeParent(gui)
+    self.gui = gui
+
+    -- main frame  (matches HUB.GUI in the original)
+    local main = new("Frame",{
+        Name             = "Main",
+        BackgroundColor3 = THEME.Background,
+        BorderSizePixel  = 0,
+        Position         = UDim2.new(0.5, -294, 0.5, -160),
+        Size             = UDim2.new(0, 588, 0, 320),
+        Active           = true,
+        Draggable        = true,
+    }, gui)
+    corner(main, 6)
+
+    -- header
+    local header = new("Frame",{
+        Name             = "Header",
+        BackgroundColor3 = THEME.Accent,
+        BorderSizePixel  = 0,
+        Size             = UDim2.new(1, 0, 0, 28),
+    }, main)
+    corner(header, 6)
+    new("TextLabel",{
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 8, 0, 0),
+        Size     = UDim2.new(1, -40, 1, 0),
+        Font     = Enum.Font.Sarpanch,
+        Text     = title or "MidnightLib",
+        TextColor3 = THEME.Text,
+        TextScaled = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, header)
+    local close = new("TextButton",{
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -28, 0, 0),
+        Size     = UDim2.new(0, 28, 1, 0),
+        Font     = Enum.Font.GothamBlack,
+        Text     = "X",
+        TextColor3 = THEME.Text,
+        TextSize = 18,
+    }, header)
+    close.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+    -- sidebar (the column of tab buttons)
+    local sidebar = new("ScrollingFrame",{
+        Name             = "Sidebar",
+        BackgroundColor3 = THEME.Sidebar,
+        BorderSizePixel  = 0,
+        Position         = UDim2.new(0, 0, 0, 28),
+        Size             = UDim2.new(0, 183, 1, -28),
+        ScrollBarThickness = 4,
+        CanvasSize       = UDim2.new(0, 0, 0, 0),
+    }, main)
+    new("UIListLayout",{
+        Padding = UDim.new(0,2),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, sidebar)
+
+    -- content holder (the right side that swaps pages)
+    local content = new("Frame",{
+        Name             = "Content",
+        BackgroundColor3 = THEME.Background,
+        BorderSizePixel  = 0,
+        Position         = UDim2.new(0, 183, 0, 28),
+        Size             = UDim2.new(1,-183,1,-28),
+    }, main)
+
+    self.main, self.sidebar, self.content = main, sidebar, content
+    return self
+end
+
+------------------------------------------------------------------------------
+-- TAB (=== one page === "DEfarmpage" style)
+------------------------------------------------------------------------------
+function MidnightLib:CreateTab(displayName, shortLabel)
+    local tab = {}
+    tab.win = self
+
+    -- sidebar button (style copied from HUB.DEbutton)
+    local btn = new("TextButton",{
+        Name             = displayName.."Btn",
+        BackgroundColor3 = THEME.SidebarButton,
+        BorderSizePixel  = 0,
+        Size             = UDim2.new(1, -6, 0, 31),
+        Font             = THEME.Font,
+        Text             = displayName,
+        TextColor3       = Color3.fromRGB(230,230,230),
+        TextSize         = 12,
+        TextWrapped      = true,
+        AutoButtonColor  = true,
+    }, self.sidebar)
+    corner(btn, 3)
+
+    -- page  (style copied from HUB.DEfarmpage)
+    local page = new("Frame",{
+        Name             = displayName.."Page",
+        BackgroundColor3 = THEME.Background,
+        BorderSizePixel  = 0,
+        Position         = UDim2.new(0,0,0,0),
+        Size             = UDim2.new(1,0,1,0),
+        Visible          = false,
+    }, self.content)
+    corner(page, 4)
+
+    -- the inner scrolling frame  (matches HUB.ScrollingFrame inside DEfarmpage)
+    local scroll = new("ScrollingFrame",{
+        Name              = "Scroll",
+        BackgroundColor3  = THEME.Panel,
+        BorderSizePixel   = 0,
+        Position          = UDim2.new(0.02,0,0.022,0),
+        Size              = UDim2.new(1,-16,1,-16),
+        ScrollBarThickness = 7,
+        CanvasSize        = UDim2.new(0,0,0,0),
+    }, page)
+    new("UIListLayout",{
+        Padding = UDim.new(0,6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, scroll)
+    new("UIPadding",{
+        PaddingTop = UDim.new(0,6),
+        PaddingLeft = UDim.new(0,8),
+        PaddingRight = UDim.new(0,8),
+    }, scroll)
+
+    tab.button, tab.page, tab.scroll = btn, page, scroll
+
+    -- show/hide
+    btn.MouseButton1Click:Connect(function()
+        for _,p in ipairs(self._pages) do p.Visible = false end
+        page.Visible = true
+    end)
+    table.insert(self._pages, page)
+    table.insert(self._tabs, tab)
+
+    -- auto canvas resize
+    scroll.ChildAdded:Connect(function()
+        task.wait()
+        local layout = scroll:FindFirstChildOfClass("UIListLayout")
+        scroll.CanvasSize = UDim2.new(0,0,0,layout.AbsoluteContentSize.Y + 12)
+    end)
+
+    -- attach element-creation methods
+    for k,v in pairs(MidnightLib._Elements) do tab[k] = v end
+    return tab
+end
+
+------------------------------------------------------------------------------
+-- ELEMENTS  (the DE-style row used as the DEFAULT for every page)
+------------------------------------------------------------------------------
+MidnightLib._Elements = {}
+
+--==[ TOGGLE  -- exact DE-page style ]========================================
+-- Row 363x32, dark bg(67,67,67), right-side track(44,44,44) 42x16,
+-- knob 20x16 red(off) / green(on), text label on the left.
+function MidnightLib._Elements:AddToggle(name, default, callback)
+    callback = callback or function() end
+    local state = default and true or false
+
+    local row = Instance.new("TextButton")
+    row.Name = name
+    row.Parent = self.scroll
+    row.Active = true
+    row.AutoButtonColor = false
+    row.BackgroundColor3 = MidnightLib.Theme.Row
+    row.Size = UDim2.new(0, 363, 0, 32)
+    row.Text = ""
+    local rc = Instance.new("UICorner", row); rc.CornerRadius = UDim.new(0,5)
+
+    local label = Instance.new("TextLabel", row)
+    label.Name = "Name"
+    label.BackgroundTransparency = 1
+    label.Position = UDim2.new(0.0274,0, 0.0888,0)
+    label.Size     = UDim2.new(0, 260, 0, 25)
+    label.Font     = MidnightLib.Theme.FontRow
+    label.Text     = name
+    label.TextColor3 = MidnightLib.Theme.Text
+    label.TextSize   = 15
+    label.TextXAlignment = Enum.TextXAlignment.Left
+
+    local bg = Instance.new("Frame", row)
+    bg.Name = "Background"
+    bg.BackgroundColor3 = MidnightLib.Theme.Track
+    bg.Position = UDim2.new(0.8082,0, 0.21875,0)
+    bg.Size     = UDim2.new(0, 42, 0, 16)
+    Instance.new("UICorner", bg).CornerRadius = UDim.new(0,5)
+
+    local knob = Instance.new("Frame", bg)
+    knob.Name = "Toggle"
+    knob.BackgroundColor3 = state and MidnightLib.Theme.ToggleOn or MidnightLib.Theme.ToggleOff
+    knob.Size = UDim2.new(0, 20, 0, 16)
+    knob.Position = state and UDim2.new(1,-20,0,0) or UDim2.new(0,0,0,0)
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(0,5)
+
+    local function set(v)
+        state = v and true or false
+        TweenService:Create(knob, TweenInfo.new(0.15),{
+            Position        = state and UDim2.new(1,-20,0,0) or UDim2.new(0,0,0,0),
+            BackgroundColor3= state and MidnightLib.Theme.ToggleOn or MidnightLib.Theme.ToggleOff,
+        }):Play()
+        pcall(callback, state)
+    end
+    row.MouseButton1Click:Connect(function() set(not state) end)
+
+    return {
+        Set = set,
+        Get = function() return state end,
+        Instance = row,
+    }
+end
+
+--==[ SLIDER  -- exact DE-page slider style ]==================================
+function MidnightLib._Elements:AddSlider(name, min, max, default, callback)
+    callback = callback or function() end
+    min, max = min or 0, max or 100
+    local value = math.clamp(default or min, min, max)
+
+    local row = Instance.new("TextButton")
+    row.Name = name.."Slider"
+    row.Parent = self.scroll
+    row.Active = false
+    row.AutoButtonColor = false
+    row.BackgroundColor3 = MidnightLib.Theme.Row
+    row.Size = UDim2.new(0, 363, 0, 32)
+    row.Text = ""
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0,5)
+
+    local label = Instance.new("TextLabel", row)
+    label.Name = "Name"
+    label.BackgroundTransparency = 1
+    label.Position = UDim2.new(0.0274,0, 0.0888,0)
+    label.Size     = UDim2.new(0, 189, 0, 25)
+    label.Font     = MidnightLib.Theme.FontRow
+    label.Text     = name
+    label.TextColor3 = MidnightLib.Theme.Text
+    label.TextSize   = 15
+    label.TextXAlignment = Enum.TextXAlignment.Left
+
+    local numLbl = Instance.new("TextLabel", row)
+    numLbl.Name = "Number"
+    numLbl.BackgroundTransparency = 1
+    numLbl.Position = UDim2.new(0.904,0, 0.0888,0)
+    numLbl.Size     = UDim2.new(0, 30, 0, 25)
+    numLbl.Font     = MidnightLib.Theme.FontRow
+    numLbl.Text     = tostring(value)
+    numLbl.TextColor3 = MidnightLib.Theme.Text
+    numLbl.TextSize   = 15
+    numLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+    local bg = Instance.new("Frame", row)
+    bg.Name = "Background"
+    bg.BackgroundColor3 = MidnightLib.Theme.Track
+    bg.Position = UDim2.new(0.338,0, 0.375,0)
+    bg.Size     = UDim2.new(0, 201, 0, 12)
+    Instance.new("UICorner", bg).CornerRadius = UDim.new(0,5)
+
+    local fill = Instance.new("Frame", bg)
+    fill.Name = "Slide"
+    fill.BackgroundColor3 = MidnightLib.Theme.Knob
+    fill.BorderSizePixel = 0
+    fill.Size = UDim2.new((value-min)/(max-min), 0, 1, 0)
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0,5)
+
+    local dragging = false
+    local function update(input)
+        local rel = math.clamp((input.Position.X - bg.AbsolutePosition.X) / bg.AbsoluteSize.X, 0, 1)
+        value = math.floor(min + (max-min) * rel + 0.5)
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        numLbl.Text = tostring(value)
+        pcall(callback, value)
+    end
+    bg.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; update(input)
+        end
+    end)
+    UserInput.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then update(input) end
+    end)
+    UserInput.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    return {
+        Set = function(v)
+            value = math.clamp(v, min, max)
+            fill.Size = UDim2.new((value-min)/(max-min), 0, 1, 0)
+            numLbl.Text = tostring(value)
+            pcall(callback, value)
+        end,
+        Get = function() return value end,
+        Instance = row,
+    }
+end
+
+--==[ BUTTON  -- DE-style ]====================================================
+function MidnightLib._Elements:AddButton(name, callback)
+    callback = callback or function() end
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Parent = self.scroll
+    btn.BackgroundColor3 = MidnightLib.Theme.Row
+    btn.Size = UDim2.new(0, 363, 0, 32)
+    btn.Font = MidnightLib.Theme.FontRow
+    btn.TextColor3 = MidnightLib.Theme.Text
+    btn.TextSize = 15
+    btn.Text = name
+    btn.AutoButtonColor = true
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0,5)
+    btn.MouseButton1Click:Connect(function() pcall(callback) end)
+    return { Instance = btn }
+end
+
+--==[ LABEL ===================================================================
+function MidnightLib._Elements:AddLabel(text)
+    local lbl = Instance.new("TextLabel")
+    lbl.Parent = self.scroll
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(0, 363, 0, 20)
+    lbl.Font = MidnightLib.Theme.FontRow
+    lbl.TextColor3 = MidnightLib.Theme.SubText
+    lbl.TextSize = 14
+    lbl.Text = text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    return {
+        Instance = lbl,
+        Set = function(t) lbl.Text = t end,
+    }
+end
+
+--==[ SECTION HEADER ==========================================================
+function MidnightLib._Elements:AddSection(text)
+    local s = Instance.new("TextLabel")
+    s.Parent = self.scroll
+    s.BackgroundColor3 = MidnightLib.Theme.Accent
+    s.BorderSizePixel = 0
+    s.Size = UDim2.new(0, 363, 0, 22)
+    s.Font = MidnightLib.Theme.Font
+    s.TextColor3 = MidnightLib.Theme.Text
+    s.TextSize = 14
+    s.Text = "  "..text
+    s.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UICorner", s).CornerRadius = UDim.new(0,3)
+    return { Instance = s }
+end
+
+--==[ TEXTBOX =================================================================
+function MidnightLib._Elements:AddTextbox(name, placeholder, callback)
+    callback = callback or function() end
+    local row = Instance.new("Frame")
+    row.Name = name; row.Parent = self.scroll
+    row.BackgroundColor3 = MidnightLib.Theme.Row
+    row.Size = UDim2.new(0, 363, 0, 32)
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0,5)
+
+    local lbl = Instance.new("TextLabel", row)
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0.0274,0,0,0)
+    lbl.Size = UDim2.new(0, 160, 1, 0)
+    lbl.Font = MidnightLib.Theme.FontRow
+    lbl.Text = name
+    lbl.TextColor3 = MidnightLib.Theme.Text
+    lbl.TextSize = 15
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+    local box = Instance.new("TextBox", row)
+    box.BackgroundColor3 = MidnightLib.Theme.Track
+    box.Position = UDim2.new(0.45,0,0.2,0)
+    box.Size = UDim2.new(0, 180, 0, 20)
+    box.Font = MidnightLib.Theme.FontRow
+    box.TextColor3 = MidnightLib.Theme.Text
+    box.TextSize = 14
+    box.PlaceholderText = placeholder or ""
+    box.Text = ""
+    box.ClearTextOnFocus = false
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0,3)
+    box.FocusLost:Connect(function(enter) if enter then pcall(callback, box.Text) end end)
+    return { Instance = row, Box = box, Get = function() return box.Text end }
+end
+
+return MidnightLib
